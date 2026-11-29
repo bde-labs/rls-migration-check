@@ -1,0 +1,369 @@
+import io
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from rls_migration_check.cli import main
+from rls_migration_check.parse import FILE_LIMIT
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES = ROOT / "samples"
+
+
+class MemoryFs(object):
+    def __init__(self, exists=True, is_dir=True, listing=None, texts=None, list_error=None, read_error=None):
+        self._exists = exists
+        self._is_dir = is_dir
+        self._listing = listing if listing is not None else []
+        self._texts = texts if texts is not None else {}
+        self._list_error = list_error
+        self._read_error = read_error
+
+    def exists(self, path):
+        return self._exists
+
+    def is_dir(self, path):
+        return self._is_dir
+
+    def list_sql(self, path):
+        if self._list_error:
+            from rls_migration_check.parse import ParseError
+            raise ParseError(self._list_error)
+        return list(self._listing)
+
+    def read_text(self, path):
+        if self._read_error:
+            from rls_migration_check.parse import ParseError
+            raise ParseError(self._read_error)
+        name = os.path.basename(path)
+        return self._texts[name]
+
+
+def run(argv, fs=None):
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    code = main(argv, stdout, stderr, fs=fs)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def run_sample(name):
+    return run([str(SAMPLES / name)])
+
+
+def run_sql(files):
+    names = [n for n, _ in files]
+    texts = dict(files)
+    fs = MemoryFs(listing=names, texts=texts)
+    return run(["/migrations"], fs=fs)
+
+
+class TestSamples(unittest.TestCase):
+    def test_sample_clean_exit_0(self):
+        code, out, err = run_sample("clean")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+    def test_sample_rls_off_exit_1(self):
+        code, out, err = run_sample("rls-off")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "rls-off 001_init.sql:1 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_sample_policy_true_exit_1(self):
+        code, out, err = run_sample("policy-true")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "policy-true 001_init.sql:5 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_sample_no_search_path_exit_1(self):
+        code, out, err = run_sample("no-search-path")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "no-search-path 001_init.sql:5 touch_notes()\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_sample_still_callable_exit_1(self):
+        code, out, err = run_sample("still-callable")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "still-callable 001_init.sql:5 touch_notes()\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_sample_anon_write_grant_exit_1(self):
+        code, out, err = run_sample("anon-write-grant")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "anon-write-grant 001_init.sql:4 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_sample_fixed_later_exit_0(self):
+        code, out, err = run_sample("fixed-later")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+    def test_sample_comments_only_exit_0(self):
+        code, out, err = run_sample("comments-only")
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+
+class TestExitTwo(unittest.TestCase):
+    def test_missing_argument_exits_two(self):
+        code, out, err = run([])
+        self.assertEqual(err, "error: expected one directory argument\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_extra_argument_exits_two(self):
+        code, out, err = run(["a", "b"])
+        self.assertEqual(err, "error: expected one directory argument\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_dash_argument_exits_two(self):
+        code, out, err = run(["-h"])
+        self.assertEqual(err, "error: expected one directory argument\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_missing_path_exits_two(self):
+        fs = MemoryFs(exists=False, is_dir=False)
+        code, out, err = run(["/no/such"], fs=fs)
+        self.assertEqual(err, "error: not a directory: /no/such\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_non_directory_exits_two(self):
+        fs = MemoryFs(exists=True, is_dir=False)
+        code, out, err = run(["/a/file.sql"], fs=fs)
+        self.assertEqual(err, "error: not a directory: /a/file.sql\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_empty_directory_exits_two(self):
+        fs = MemoryFs(listing=[], texts={})
+        code, out, err = run(["/empty"], fs=fs)
+        self.assertEqual(err, "error: no .sql files in directory\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+    def test_oversize_file_exits_two(self):
+        fs = MemoryFs(listing=["big.sql"], read_error="big.sql is larger than 1 MiB")
+        code, out, err = run(["/migrations"], fs=fs)
+        self.assertEqual(err, "error: big.sql is larger than 1 MiB\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+        self.assertEqual(FILE_LIMIT, 1048576)
+
+    def test_non_utf8_file_exits_two(self):
+        fs = MemoryFs(listing=["bad.sql"], read_error="bad.sql is not valid UTF-8")
+        code, out, err = run(["/migrations"], fs=fs)
+        self.assertEqual(err, "error: bad.sql is not valid UTF-8\n")
+        self.assertEqual(out, "")
+        self.assertEqual(code, 2)
+
+
+class TestExpressionsAndGrants(unittest.TestCase):
+    def test_create_or_replace_preserves_revoked_execute(self):
+        sql = ('CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$ SELECT 1 $$; '
+               'REVOKE ALL ON FUNCTION f() FROM PUBLIC, anon, authenticated; '
+               'CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$ SELECT 2 $$;')
+        self.assertNotIn('still-callable', run_sql([('001.sql', sql)])[1])
+
+    def test_grant_after_revoke_survives_function_replacement(self):
+        sql = ('CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$ SELECT 1 $$; '
+               'REVOKE ALL ON FUNCTION f() FROM PUBLIC, anon, authenticated; '
+               'GRANT EXECUTE ON FUNCTION f() TO anon; '
+               'CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$ SELECT 2 $$;')
+        self.assertIn('still-callable', run_sql([('001.sql', sql)])[1])
+
+    def test_policy_comments_do_not_hide_true(self):
+        sql = self._header() + 'CREATE POLICY p ON notes USING ((true /* nested /* comment */ ) yes */));'
+        self.assertIn('policy-true', run_sql([('001.sql', sql)])[1])
+
+    def test_policy_literal_content_is_preserved(self):
+        sql = self._header() + "CREATE POLICY p ON notes USING (' a' = 'a');"
+        self.assertNotIn('policy-true', run_sql([('001.sql', sql)])[1])
+        sql = self._header() + "CREATE POLICY p ON notes USING ('A' = 'A');"
+        self.assertIn('policy-true', run_sql([('001.sql', sql)])[1])
+
+    def test_comment_cannot_join_words_into_true(self):
+        from rls_migration_check.parse import looks_true
+        self.assertFalse(looks_true('tr/**/ue'))
+        self.assertFalse(looks_true("'a'\n'a' = 'a''a'"))
+
+    def test_large_policy_expression_has_bounded_runtime(self):
+        program = "from rls_migration_check.parse import looks_true; assert looks_true(' ' * 800000 + 'true')"
+        result = subprocess.run([sys.executable, '-c', program], cwd=str(ROOT), timeout=8, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+    def test_partial_revoke_keeps_remaining_write_privilege(self):
+        sql = self._header() + 'GRANT INSERT, UPDATE ON notes TO anon; REVOKE INSERT ON notes FROM anon;'
+        self.assertIn('anon-write-grant', run_sql([('001.sql', sql)])[1])
+
+    def test_partial_schema_revoke_keeps_remaining_write_privilege(self):
+        sql = self._header() + 'GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO anon; REVOKE INSERT ON ALL TABLES IN SCHEMA public FROM anon;'
+        self.assertIn('anon-write-grant', run_sql([('001.sql', sql)])[1])
+
+    def test_definer_options_after_body_are_detected(self):
+        sql = 'CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql SECURITY DEFINER;'
+        output = run_sql([('001.sql', sql)])[1]
+        self.assertIn('no-search-path', output)
+        self.assertIn('still-callable', output)
+
+    def test_trailing_search_path_is_detected(self):
+        sql = 'CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql SECURITY DEFINER SET search_path = public;'
+        self.assertNotIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_sql_body_does_not_fake_search_path_option(self):
+        sql = 'CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER RETURN (SELECT 1 AS "set search_path");'
+        self.assertIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_quoted_return_column_does_not_hide_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS TABLE ("return" int) LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; $$;'
+        self.assertIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_return_in_type_identifier_does_not_hide_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS public.foo$return LANGUAGE sql SECURITY DEFINER AS $$ SELECT NULL; $$;'
+        self.assertIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_setof_return_type_does_not_hide_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS SETOF return LANGUAGE sql SECURITY DEFINER AS $$ SELECT NULL; $$;'
+        self.assertIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_return_column_does_not_hide_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS TABLE (return int) LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; $$;'
+        self.assertIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_return_option_value_does_not_hide_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS int LANGUAGE sql SET search_path = return SECURITY DEFINER AS $$ SELECT 1; $$;'
+        self.assertIn('still-callable', run_sql([('001.sql', sql)])[1])
+
+    def test_return_option_value_does_not_hide_later_search_path(self):
+        sql = 'CREATE FUNCTION f() RETURNS int LANGUAGE sql SET custom.foo = return SET search_path = public SECURITY DEFINER AS $$ SELECT 1; $$;'
+        self.assertNotIn('no-search-path', run_sql([('001.sql', sql)])[1])
+
+    def test_invoker_sql_body_does_not_fake_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT security definer FROM example; END;'
+        output = run_sql([('001.sql', sql)])[1]
+        self.assertNotIn('no-search-path', output)
+        self.assertNotIn('still-callable', output)
+
+    def test_revoking_invoker_does_not_create_definer(self):
+        sql = 'CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql; REVOKE ALL ON FUNCTION f() FROM PUBLIC, anon, authenticated; ALTER FUNCTION f() SET search_path = public;'
+        output = run_sql([('001.sql', sql)])[1]
+        self.assertNotIn('no-search-path', output)
+        self.assertNotIn('still-callable', output)
+
+    def test_create_if_not_exists_keeps_existing_policy(self):
+        sql = self._header() + 'CREATE POLICY open ON notes USING (true); CREATE TABLE IF NOT EXISTS notes (id uuid);'
+        self.assertIn('policy-true', run_sql([('001.sql', sql)])[1])
+
+    def test_quoted_policies_preserve_case(self):
+        sql = self._header() + 'CREATE POLICY "Open" ON notes USING (true); CREATE POLICY "open" ON notes USING (false);'
+        self.assertIn('policy-true', run_sql([('001.sql', sql)])[1])
+
+    def _header(self):
+        return (
+            "CREATE TABLE notes (id uuid PRIMARY KEY);\n"
+            "ALTER TABLE notes ENABLE ROW LEVEL SECURITY;\n"
+        )
+
+    def test_select_only_true_policy_is_not_reported(self):
+        sql = self._header() + "CREATE POLICY open_read ON notes FOR SELECT USING (true);\n"
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+    def test_select_only_grant_is_not_reported(self):
+        sql = self._header() + "GRANT SELECT ON TABLE notes TO anon;\n"
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+    def test_one_equals_one_is_policy_true(self):
+        sql = self._header() + "CREATE POLICY open_all ON notes USING (1 = 1);\n"
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "policy-true 001.sql:3 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_quoted_a_equals_a_is_policy_true(self):
+        sql = self._header() + "CREATE POLICY open_all ON notes USING ('a' = 'a');\n"
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "policy-true 001.sql:3 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_revoke_public_alone_still_callable(self):
+        sql = self._header() + (
+            "CREATE FUNCTION touch_notes()\n"
+            "RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public\n"
+            "AS $$ SELECT 1; $$;\n"
+            "REVOKE ALL ON FUNCTION touch_notes() FROM PUBLIC;\n"
+        )
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "still-callable 001.sql:3 touch_notes()\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_disable_after_enable_is_rls_off(self):
+        sql = (
+            "CREATE TABLE notes (id uuid PRIMARY KEY);\n"
+            "ALTER TABLE notes ENABLE ROW LEVEL SECURITY;\n"
+            "ALTER TABLE notes DISABLE ROW LEVEL SECURITY;\n"
+        )
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "rls-off 001.sql:3 notes\nsummary: 1 findings\n")
+        self.assertEqual(code, 1)
+
+    def test_other_schema_create_table_as_and_default_privileges_ignored(self):
+        sql = (
+            "CREATE TABLE other.hidden (id uuid PRIMARY KEY);\n"
+            "CREATE TABLE copied AS SELECT 1 AS id;\n"
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO anon;\n"
+            "CREATE TABLE notes (id uuid PRIMARY KEY);\n"
+            "ALTER TABLE notes ENABLE ROW LEVEL SECURITY;\n"
+        )
+        code, out, err = run_sql([("001.sql", sql)])
+        self.assertEqual(err, "")
+        self.assertEqual(out, "summary: 0 findings\n")
+        self.assertEqual(code, 0)
+
+
+class TestReadmeLimits(unittest.TestCase):
+    def test_readme_names_supported_statements_and_limits(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        for needle in (
+            "CREATE TABLE",
+            "ALTER TABLE ... ENABLE/DISABLE ROW LEVEL SECURITY",
+            "CREATE/ALTER/DROP POLICY",
+            "GRANT/REVOKE",
+            "CREATE/DROP/ALTER FUNCTION",
+            "1 MiB",
+            "UTF-8",
+            "regular files named *.sql",
+            "non-recursive",
+            "This reads committed `.sql` text only",
+            "It never connects to a database",
+            "Changes made in a dashboard and never committed are invisible",
+            "A clean result does not prove the live project is safe",
+            "supabase db advisors",
+            "ALTER DEFAULT PRIVILEGES",
+            "auth.role() = 'authenticated'",
+            "Nested folders and",
+            "symlinked `.sql` files are not read",
+            "This is not a first",
+            "copies no code from them",
+        ):
+            self.assertIn(needle, text)
+
+
+if __name__ == "__main__":
+    unittest.main()
