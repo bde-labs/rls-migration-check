@@ -1,0 +1,8 @@
+CREATE TABLE notes (id uuid PRIMARY KEY);
+CREATE POLICY open_all ON notes USING (true);
+GRANT INSERT ON notes TO anon;
+CREATE FUNCTION touch_notes()
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+AS $$ SELECT 1; $$;
