@@ -1,0 +1,6 @@
+CREATE TABLE notes (
+  id uuid PRIMARY KEY
+);
+ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY open_all ON notes
+  USING (true);
