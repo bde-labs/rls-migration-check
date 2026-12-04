@@ -140,6 +140,37 @@ class TestSamples(unittest.TestCase):
         self.assertIn('still-callable 001.sql:1 f(s2.t)', output)
         self.assertNotIn('f(s1.t)', output)
 
+    def test_multiword_types_with_suffix_on_second_word_keep_first_word(self):
+        from rls_migration_check.parse import identity_arglist
+        cases = {
+            '(character varying(10))': '(character varying(10))',
+            '(bit varying(10))': '(bit varying(10))',
+            '(char varying (10))': '(char varying(10))',
+            '(double precision[])': '(double precision[])',
+            '(bit varying(4)[])': '(bit varying(4)[])',
+            '(character varying array)': '(character varying array)',
+            '(x character varying(10))': '(character varying(10))',
+            '(national character(3))': '(national character(3))',
+            '(interval second(3))': '(interval second(3))',
+            '(x bit varying(10) default null)': '(bit varying(10))',
+        }
+        for given, expected in cases.items():
+            with self.subTest(given=given):
+                self.assertEqual(identity_arglist(given), expected)
+
+        def create(args):
+            return ('CREATE FUNCTION f(%s) RETURNS int LANGUAGE sql SECURITY DEFINER '
+                    'SET search_path=public AS $$ SELECT 1 $$; ' % args)
+        both = create('character varying(10)') + create('bit varying(10)')
+        output = run_sql([('001.sql', both +
+            'REVOKE EXECUTE ON FUNCTION f(character varying(10)) FROM PUBLIC;')])[1]
+        self.assertIn('still-callable 001.sql:1 f(bit varying(10))', output)
+        self.assertNotIn('f(character varying', output)
+        self.assertNotIn('f(varying', output)
+        self.assertEqual(run_sql([('001.sql', both +
+            'REVOKE EXECUTE ON FUNCTION f(character varying(10)) FROM PUBLIC; '
+            'REVOKE EXECUTE ON FUNCTION f(bit varying(10)) FROM PUBLIC;')])[1], 'summary: 0 findings\n')
+
     def test_multi_function_grants_and_revokes_track_each_signature(self):
         prefix = (
             'CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path=public AS $$ SELECT 1 $$; '
