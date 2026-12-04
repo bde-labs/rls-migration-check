@@ -555,6 +555,12 @@ def _unquoted_find(token, char):
     return -1
 
 
+def _base_word(token):
+    # type: (str) -> str
+    # The word before any typmod, array or merged ARRAY suffix.
+    return re.split(r"[(\[ ]", token, 1)[0]
+
+
 def _identity_arg(arg):
     # type: (str) -> Optional[str]
     tokens = [token for token in _split_top(arg, None) if token]
@@ -594,8 +600,10 @@ def _identity_arg(arg):
         # OUT arguments are not part of a function's identity.
         return None
     if len(tokens) > 1:
-        follows = MULTIWORD_TYPES.get(re.split(r"[(\[]", tokens[0], 1)[0], ())
-        if tokens[1] not in follows:
+        # Compare base words: a typmod or array suffix may be attached to
+        # either word, as in character varying(10) or double precision[].
+        follows = MULTIWORD_TYPES.get(_base_word(tokens[0]), ())
+        if _base_word(tokens[1]) not in follows:
             tokens = tokens[1:]
     return " ".join(tokens)
 
