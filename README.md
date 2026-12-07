@@ -1,5 +1,41 @@
 # rls-migration-check
 
+Replay a folder of Postgres migrations and flag public tables left without row level security, always-true write policies, and risky grants.
+
+[![Checks](https://github.com/bde-labs/rls-migration-check/actions/workflows/checks.yml/badge.svg)](https://github.com/bde-labs/rls-migration-check/actions/workflows/checks.yml) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue) ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![MIT License](https://img.shields.io/badge/license-MIT-green)
+
+## Quickstart
+
+```sh
+# Run once without installing
+uvx --from git+https://github.com/bde-labs/rls-migration-check rls-migration-check DIR
+
+# Or install the command
+pipx install git+https://github.com/bde-labs/rls-migration-check
+
+# Or run from a clone
+git clone https://github.com/bde-labs/rls-migration-check.git && cd rls-migration-check
+python3 -B -m rls_migration_check samples/clean
+bash check    # unit tests plus the sample runs
+```
+
+A clean sample (exit 0):
+
+```console
+$ python3 -B -m rls_migration_check samples/clean
+summary: 0 findings
+```
+
+A sample with findings (exit 1):
+
+```console
+$ python3 -B -m rls_migration_check samples/rls-off
+rls-off 001_init.sql:1 notes
+summary: 1 findings
+```
+
+## Details
+
 Offline stdlib Python 3.9 tool. Point it at a folder of public-schema SQL
 migrations. It replays understood statements in filename order and reports
 five last-state-wins checks:
@@ -84,3 +120,7 @@ are not resolved, so `f(int)` and `f(integer)` are different signatures.
 If a function was referenced without a signature and later statements name a
 specific overload, the tool reports `ambiguous-function`. It cannot determine
 whether the statements refer to the same overload without a database catalog.
+
+## Contributing
+
+Bug reports and false-positive or false-negative cases are welcome. Open an issue at https://github.com/bde-labs/rls-migration-check/issues. For questions and ideas, use https://github.com/bde-labs/rls-migration-check/discussions. Please use synthetic samples only.
