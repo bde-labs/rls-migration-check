@@ -1,3 +1,4 @@
+import sys
 import os
 from typing import List, Optional, Sequence, TextIO, Tuple
 
@@ -78,3 +79,8 @@ def main(argv, stdout, stderr, fs=None):
         stdout.write(finding.format() + "\n")
     stdout.write("summary: %d findings\n" % len(findings))
     return 1 if findings else 0
+
+
+def main_cli() -> int:
+    """Console-script entry point."""
+    return main(sys.argv[1:], sys.stdout, sys.stderr)
